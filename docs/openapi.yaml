@@ -1,0 +1,193 @@
+openapi: 3.0.3
+info:
+  title: Multi-Vendor Marketplace API
+  version: 1.0.0-m1
+  description: >
+    Initial API specification (Milestone 1). Custom server endpoints under /api/v1.
+    Most reads and owner-scoped writes are served directly by Supabase (PostgREST)
+    protected by Row Level Security and are therefore not listed here.
+servers:
+  - url: /api/v1
+tags:
+  - name: Auth
+  - name: Users
+  - name: Sellers
+  - name: Products
+  - name: Orders
+  - name: Payments
+  - name: Reviews
+  - name: Payouts
+  - name: Admin
+components:
+  securitySchemes:
+    supabaseSession:
+      type: apiKey
+      in: cookie
+      name: sb-access-token
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string }
+            message: { type: string }
+    Profile:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        role: { type: string, enum: [buyer, seller, admin] }
+        full_name: { type: string, nullable: true }
+        status: { type: string, enum: [active, suspended] }
+    SellerApplication:
+      type: object
+      required: [store_name]
+      properties:
+        store_name: { type: string }
+        description: { type: string }
+        payout_detail: { type: object, additionalProperties: true }
+    Product:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        slug: { type: string }
+        price_minor: { type: integer, format: int64 }
+        currency: { type: string }
+        stock: { type: integer }
+        status: { type: string, enum: [draft, pending_review, active, hidden, removed] }
+        category_id: { type: string, format: uuid, nullable: true }
+    ProductWrite:
+      type: object
+      required: [title, price_minor]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        price_minor: { type: integer, format: int64 }
+        stock: { type: integer }
+        category_id: { type: string, format: uuid, nullable: true }
+        status: { type: string, enum: [draft, pending_review, active, hidden] }
+    OrderCreate:
+      type: object
+      required: [address_id]
+      properties:
+        address_id: { type: string, format: uuid }
+        coupon_code: { type: string, nullable: true }
+    Order:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string }
+        total_minor: { type: integer, format: int64 }
+        sub_orders:
+          type: array
+          items: { type: object }
+    ReviewWrite:
+      type: object
+      required: [product_id, rating]
+      properties:
+        product_id: { type: string, format: uuid }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        body: { type: string }
+    PayoutRequest:
+      type: object
+      required: [amount_minor]
+      properties:
+        amount_minor: { type: integer, format: int64 }
+security:
+  - supabaseSession: []
+paths:
+  /auth/role:
+    get:
+      tags: [Auth]
+      summary: Current caller's profile and role
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } }
+        "401": { description: Unauthorized, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+  /users/me:
+    get:
+      tags: [Users]
+      summary: Get my profile
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } } }
+    patch:
+      tags: [Users]
+      summary: Update my profile
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/Profile" } } } }
+      responses: { "200": { description: Updated } }
+  /sellers/apply:
+    post:
+      tags: [Sellers]
+      summary: Apply to become a seller (buyer -> pending)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SellerApplication" } } } }
+      responses:
+        "201": { description: Application created }
+        "409": { description: Already a seller or pending }
+  /products:
+    post:
+      tags: [Products]
+      summary: Create a product (seller)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ProductWrite" } } } }
+      responses: { "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Product" } } } } }
+  /products/{id}:
+    patch:
+      tags: [Products]
+      summary: Update own product (seller)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { content: { application/json: { schema: { $ref: "#/components/schemas/ProductWrite" } } } }
+      responses: { "200": { description: Updated }, "403": { description: Not your product } }
+  /products/{id}/images:
+    post:
+      tags: [Products]
+      summary: Get a signed Supabase Storage upload URL for a product image
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "200": { description: "{ upload_url, storage_path }" } }
+  /orders:
+    post:
+      tags: [Orders]
+      summary: Checkout — create order and per-seller sub-orders (transactional)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OrderCreate" } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "409": { description: Cart empty or stock changed }
+  /payments/intent:
+    post:
+      tags: [Payments]
+      summary: Create a payment intent for an order
+      responses: { "200": { description: "{ client_secret / redirect_url }" } }
+  /payments/webhook:
+    post:
+      tags: [Payments]
+      summary: Payment provider webhook (marks paid, writes ledger)
+      security: []
+      responses: { "200": { description: Acknowledged } }
+  /reviews:
+    post:
+      tags: [Reviews]
+      summary: Create a review (verifies delivered purchase)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ReviewWrite" } } } }
+      responses: { "201": { description: Created }, "403": { description: Not purchased/delivered } }
+  /payouts:
+    post:
+      tags: [Payouts]
+      summary: Seller requests a payout of available balance
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PayoutRequest" } } } }
+      responses: { "201": { description: Requested }, "422": { description: Insufficient balance } }
+  /admin/sellers/{id}/approve:
+    post:
+      tags: [Admin]
+      summary: Approve or reject a seller application
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { approve: { type: boolean }, reason: { type: string } } } } } }
+      responses: { "200": { description: Updated } }
+  /admin/payouts/{id}/pay:
+    post:
+      tags: [Admin]
+      summary: Mark a payout paid and settle the seller's ledger entries
+      parameters: [{ name: id, in: path, required: true, schema: { type: string, format: uuid } }]
+      responses: { "200": { description: Paid } }
+  /admin/metrics:
+    get:
+      tags: [Admin]
+      summary: Dashboard aggregates (GMV, orders, sellers, payouts)
+      responses: { "200": { description: OK } }
